@@ -232,6 +232,10 @@ body[data-s=play] #caption{top:auto;bottom:164px}
 #sTable .nm{font-family:Jua;font-size:19px}
 #sTable tr.off .nm{color:#8a9aa2;text-decoration:line-through}
 #setForm{max-width:520px;margin-top:14px}
+#drop{display:flex;width:100%;align-items:center;justify-content:center;gap:4px 12px;flex-wrap:wrap;margin-top:12px;padding:18px;border:2px dashed #8fb3c0;border-radius:16px;background:var(--tint);text-align:center}
+#drop.on{border-color:var(--red);background:#fff3c9}#drop.wait{opacity:.5;pointer-events:none}
+#rTable td{vertical-align:top}#rTable td:first-child{width:52px;padding-top:18px}#rTable td:nth-child(2){width:84px}#dlg .bad{color:#b3261e;font-size:15px;font-weight:500}#drop+input+.hint{margin-top:12px}
+#dlg.withpic{width:min(1000px,calc(100vw - 24px))}#dlg.withpic form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 18px;align-items:start}#dlg.withpic form>:not(div:not(.row)){grid-column:1/-1}#rPics{position:sticky;top:0;max-height:70vh;overflow:auto}#rPics canvas{width:100%;border:1px solid var(--line);border-radius:12px;display:block;margin-bottom:8px}@media(max-width:700px){#dlg.withpic form{grid-template-columns:minmax(0,1fr)}#rPics{position:static;max-height:36vh}}
 @media(max-width:760px){.sheet{inset:118px 8px 8px}#sTable thead{display:none}#sTable tr{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;border-bottom:2px solid var(--line);padding:8px 0}#sTable td{border:0;padding:4px 6px}#sTable td:last-child{grid-column:1/-1}#sTable td:nth-child(5){grid-column:1/4}#sTable td:nth-child(4) label::after{content:"참여"}#sTable td.pk::before{content:"뽑힘 "}#draw .dock{gap:8px;bottom:8px}.bar h2{font-size:18px}#aTabs button{padding:8px 7px;font-size:15px}#placeBox{right:8px;top:122px}#eyeBox select{max-width:150px}#aTabs{order:3}#pBar{bottom:126px}}
 </style>
 <section id="admin" hidden>
@@ -260,6 +264,7 @@ body[data-s=play] #caption{top:auto;bottom:164px}
   </div>
   <div id="students" class="sheet" hidden>
     <div class="row"><h2 class="grow">학생 관리</h2><button class="sub" data-do="adminReload">새로고침</button><button class="sub" data-do="resetPicks">뽑힌 횟수 0으로</button><button class="go" data-do="bulk">학생 추가</button></div>
+    <button type="button" id="drop" data-do="hwp"><b class="j">명렬표 파일을 여기에 끌어다 놓으세요</b><span class="hint">한글, 엑셀, PDF, 워드, 사진 모두 됩니다. 눌러서 고를 수도 있어요. 등록하기 전에 내용을 확인합니다.</span></button><input type="file" id="hwpFile" accept=".hwp,.hwpx,.xlsx,.xls,.csv,.ods,.pdf,.docx,.txt,image/*" hidden>
     <p class="hint">결석한 학생은 [참여] 체크를 풀면 뽑기에서 빠집니다.</p>
     <div class="row" style="margin-top:10px"><label class="ck"><input type="checkbox" id="selAll">전체 선택</label><button class="sub" data-do="pwMany" id="pwMany" disabled>비밀번호 초기화</button><button class="warn" data-do="delMany" id="delMany" disabled>선택한 학생 삭제</button></div>
     <table id="sTable"><thead><tr><th>선택</th><th>번호</th><th>이름</th><th>참여</th><th>아이디</th><th>뽑힘</th><th></th></tr></thead><tbody></tbody></table>
@@ -1518,6 +1523,253 @@ async function bulk() {
 }
 async function adminReload() { const d = await call('adminLoad'); me.data = d; fillAdmin(); if (!$('#draw').hidden) await setCast(joined(), null); }
 
+/* ===== 17-2. 명렬표 파일로 등록 (한글·엑셀·PDF·워드·사진): 파일은 이 브라우저 안에서만 읽습니다 ===== */
+const u8cat = L => { const o = new Uint8Array(L.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of L) { o.set(x, p); p += x.length; } return o; };
+/* 압축 풀기: 끝에 남는 바이트가 있으면 오류가 나도 그때까지 푼 내용을 돌려줍니다 */
+async function unzipRaw(b) {
+  const s = new DecompressionStream('deflate-raw'), w = s.writable.getWriter(), r = s.readable.getReader(), L = []; w.write(b).catch(() => { }); w.close().catch(() => { });
+  try { for (;;) { const { done, value } = await r.read(); if (done) break; L.push(value); } } catch (e) { if (!L.length) throw e; }
+  return u8cat(L);
+}
+/* hwp 겉 상자(복합 문서)에서 이름으로 꺼내기 */
+function openCfb(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), u4 = p => v.getUint32(p, true), ss = 1 << v.getUint16(30, true), ms = 1 << v.getUint16(32, true), sec = i => b.subarray((i + 1) * ss, (i + 2) * ss), END = 0xFFFFFFFA, difs = [], fat = [];
+  for (let i = 0; i < 109; i++) difs.push(u4(76 + i * 4));
+  for (let d = u4(68), n = 0; d < END && n < 9999; n++) { const p = (d + 1) * ss; for (let i = 0; i < ss / 4 - 1; i++) difs.push(u4(p + i * 4)); d = u4(p + ss - 4); }
+  for (const f of difs) if (f < END) for (let i = 0; i < ss / 4; i++) fat.push(u4((f + 1) * ss + i * 4));
+  const chain = (i, t, get) => { const L = []; for (let n = 0; i < END && n <= t.length; n++) { L.push(get(i)); i = t[i]; } return u8cat(L); };
+  const dir = chain(u4(48), fat, sec), dv = new DataView(dir.buffer), E = [];
+  for (let p = 0; p + 128 <= dir.length; p += 128) { let name = ''; for (let i = 0; i < dv.getUint16(p + 64, true) / 2 - 1; i++) name += String.fromCharCode(dv.getUint16(p + i * 2, true)); E.push({ name, type: dir[p + 66], l: dv.getUint32(p + 68, true), r: dv.getUint32(p + 72, true), c: dv.getUint32(p + 76, true), at: dv.getUint32(p + 116, true), size: dv.getUint32(p + 120, true) }); }
+  const mini = chain(E[0].at, fat, sec), mb = chain(u4(60), fat, sec), mv = new DataView(mb.buffer), mfat = []; for (let p = 0; p + 4 <= mb.length; p += 4) mfat.push(mv.getUint32(p, true));
+  const out = {}, seen = new Set(), walk = (i, path) => { if (i >= E.length || seen.has(i)) return; seen.add(i); const e = E[i]; walk(e.l, path); if (e.type === 2) out[path + e.name] = () => (e.size < u4(56) ? chain(e.at, mfat, k => mini.subarray(k * ms, (k + 1) * ms)) : chain(e.at, fat, sec)).slice(0, e.size); else walk(e.c, path + e.name + '/'); walk(e.r, path); };
+  walk(E[0].c, ''); return out;
+}
+/* 문서를 표(칸의 줄·열·글자)와 표 밖의 글줄로 바꾸기 */
+async function readHwp(f) {
+  const h = f.FileHeader(), flag = h[36];
+  if (flag & 2) throw new Error('암호가 걸린 문서예요. 한글에서 암호를 풀고 저장한 뒤 다시 넣어 주세요.'); if (flag & 4) throw new Error('배포용(편집 제한) 문서라 읽을 수 없어요. 원본 문서를 넣어 주세요.');
+  const doc = { tables: [], lines: [] };
+  for (let n = 0; f['BodyText/Section' + n]; n++) {
+    let d = f['BodyText/Section' + n](); if (flag & 1) d = await unzipRaw(d);
+    const v = new DataView(d.buffer, d.byteOffset, d.byteLength), stack = [];
+    for (let p = 0; p + 4 <= d.length;) {
+      const x = v.getUint32(p, true), tag = x & 1023, lv = x >>> 10 & 1023; let len = x >>> 20; p += 4; if (len === 4095) { len = v.getUint32(p, true); p += 4; } if (p + len > d.length) break;
+      while (stack.length && lv < stack[stack.length - 1].lv) stack.pop(); const top = stack[stack.length - 1];
+      if (tag === 77) { const t = { lv, cells: [] }; doc.tables.push(t.cells); stack.push(t); }
+      else if (tag === 72 && top && top.lv === lv && len >= 16) { top.cell = { c: v.getUint16(p + 8, true), r: v.getUint16(p + 10, true), cs: v.getUint16(p + 12, true), rs: v.getUint16(p + 14, true), t: '' }; top.cells.push(top.cell); }
+      else if (tag === 67) {
+        let s = ''; for (let i = 0; i + 1 < len; i += 2) { const c = v.getUint16(p + i, true); if (c > 31) s += String.fromCharCode(c); else if (c === 10) s += '\n'; else if (c === 24) s += '-'; else if (c === 30 || c === 31) s += ' '; else if (c !== 0 && c !== 13 && c < 24) { if (c === 9) s += '\t'; i += 14; } }
+        if (top && top.cell) top.cell.t += (top.cell.t ? '\n' : '') + s; else doc.lines.push(...s.split('\n'));
+      }
+      p += len;
+    }
+  }
+  return doc;
+}
+/* zip(hwpx·docx·xlsx)에서 이름으로 꺼내기 */
+function openZip(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), td = new TextDecoder(), f = {}; let e = b.length - 22; while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--; if (e < 0) throw new Error('파일이 온전하지 않아요.');
+  for (let p = v.getUint32(e + 16, true), n = v.getUint16(e + 10, true); n--;) { const nl = v.getUint16(p + 28, true), m = v.getUint16(p + 10, true), sz = v.getUint32(p + 20, true), o = v.getUint32(p + 42, true); f[td.decode(b.subarray(p + 46, p + 46 + nl))] = async () => { const s = o + 30 + v.getUint16(o + 26, true) + v.getUint16(o + 28, true), z = b.subarray(s, s + sz); return td.decode(m ? await unzipRaw(z) : z); }; p += 46 + nl + v.getUint16(p + 30, true) + v.getUint16(p + 32, true); }
+  return f;
+}
+const parseXml = t => new DOMParser().parseFromString(t, 'text/xml').documentElement;
+async function readHwpx(f) {
+  if (f['META-INF/manifest.xml'] && /encryption-data/.test(await f['META-INF/manifest.xml']())) throw new Error('암호가 걸린 문서예요. 한글에서 암호를 풀고 저장한 뒤 다시 넣어 주세요.');
+  const doc = { tables: [], lines: [] }, kids = (n, k) => [...n.children].filter(x => x.localName === k), secs = Object.keys(f).filter(k => /^Contents\/section\d+\.xml$/i.test(k)).sort((a, b) => a.match(/\d+/)[0] - b.match(/\d+/)[0]);
+  if (!secs.length) throw new Error('한글 문서가 아니에요.');
+  const flat = n => { let s = ''; for (const c of n.childNodes) s += c.nodeType === 3 ? c.data : c.localName === 'tab' ? '\t' : c.localName === 'lineBreak' ? '\n' : /Space$/.test(c.localName) ? ' ' : ''; return s; };
+  const walk = (n, put) => { for (const c of n.children) { if (c.localName === 'p') { const own = []; let s = ''; const run = m => { for (const q of m.children) { if (q.localName === 't') s += flat(q); else if (q.localName === 'tbl') own.push(q); else if (q.localName === 'subList') walk(q, put); else run(q); } }; run(c); put(s); own.forEach(table); } else walk(c, put); } };
+  const table = t => { const cells = []; doc.tables.push(cells); for (const tr of kids(t, 'tr')) for (const tc of kids(tr, 'tc')) { const a = kids(tc, 'cellAddr')[0], sp = kids(tc, 'cellSpan')[0], L = []; if (!a) continue; walk(tc, s => L.push(s)); cells.push({ c: +a.getAttribute('colAddr'), r: +a.getAttribute('rowAddr'), cs: sp ? +sp.getAttribute('colSpan') : 1, rs: sp ? +sp.getAttribute('rowSpan') : 1, t: L.join('\n') }); } };
+  for (const k of secs) walk(parseXml(await f[k]()), s => doc.lines.push(...s.split('\n')));
+  return doc;
+}
+async function readDocx(f) {
+  const doc = { tables: [], lines: [] }, kid = (n, k) => n && [...n.children].find(x => x.localName === k), val = n => n && (n.getAttribute('w:val') || ''), text = n => { let s = ''; for (const c of n.children) s += c.localName === 't' ? c.textContent : c.localName === 'tab' ? '\t' : c.localName === 'br' ? '\n' : c.localName === 'tbl' || c.localName === 'pPr' || c.localName === 'Fallback' ? '' : text(c); return s; };
+  const inner = (n, k, out = []) => { for (const c of n.children) if (c.localName === k) out.push(c); else if (c.localName === 'sdt' || c.localName === 'sdtContent') inner(c, k, out); return out; };
+  const walk = (n, put) => { for (const c of n.children) if (c.localName === 'p') put(text(c)); else if (c.localName === 'tbl') table(c); else walk(c, put); };
+  const table = t => { const cells = [], open = {}; doc.tables.push(cells); inner(t, 'tr').forEach((tr, r) => { let c = +val(kid(kid(tr, 'trPr') || tr, 'gridBefore')) || 0; for (const tc of inner(tr, 'tc')) { const pr = kid(tc, 'tcPr'), cs = +val(pr && kid(pr, 'gridSpan')) || 1, vm = pr && kid(pr, 'vMerge'), L = []; if (vm && val(vm) !== 'restart' && open[c]) open[c].rs++; else { walk(tc, s => L.push(s)); const x = { r, c, rs: 1, cs, t: L.join('\n') }; cells.push(x); open[c] = vm ? x : null; } c += cs; } }); };
+  walk(parseXml(await f['word/document.xml']()), s => doc.lines.push(...s.split('\n'))); return doc;
+}
+/* 큰 도구는 그 파일을 넣었을 때만 내려받습니다 */
+const CDN = 'https://cdn.jsdelivr.net/npm/', libs = {};
+const lib = (k, load) => libs[k] = libs[k] || load().catch(e => { delete libs[k]; throw new Error('파일을 읽는 도구를 내려받지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.'); });
+const addScript = u => new Promise((ok, no) => { const s = document.createElement('script'); s.src = u; s.onload = ok; s.onerror = no; document.head.append(s); });
+const loadXlsx = () => lib('xlsx', () => addScript(CDN + '@e965/xlsx@0.20.3/dist/xlsx.full.min.js').then(() => XLSX));
+const loadPdf = () => lib('pdf', () => import(CDN + 'pdfjs-dist@4.10.38/legacy/build/pdf.min.mjs').then(m => { m.GlobalWorkerOptions.workerSrc = CDN + 'pdfjs-dist@4.10.38/legacy/build/pdf.worker.min.mjs'; return m; }));
+const loadOcr = () => lib('ocr', () => addScript(CDN + 'tesseract.js@5.1.1/dist/tesseract.min.js').then(() => Tesseract));
+async function readSheet(b, text) {
+  const X = await loadXlsx(), doc = { tables: [], lines: [] }; let w; try { w = text != null ? X.read(text, { type: 'string', raw: true }) : X.read(b, { type: 'array' }); } catch (e) { throw new Error(/password|encrypt/i.test(e.message) ? '암호가 걸린 파일이에요. 암호를 풀고 저장한 뒤 다시 넣어 주세요.' : '엑셀 파일을 읽지 못했어요. 엑셀에서 다시 저장한 뒤 넣어 주세요.'); }
+  for (const n of w.SheetNames) { const s = w.Sheets[n], cells = [], M = {}; for (const m of s['!merges'] || []) M[m.s.r + ',' + m.s.c] = m; for (const k in s) { if (k[0] === '!') continue; const a = X.utils.decode_cell(k), t = String(s[k].w != null ? s[k].w : s[k].v == null ? '' : s[k].v), m = M[a.r + ',' + a.c]; if (t.trim() && a.r < 3000 && a.c < 200) cells.push({ r: a.r, c: a.c, rs: m ? Math.min(m.e.r, 2999) - a.r + 1 : 1, cs: m ? Math.min(m.e.c, 199) - a.c + 1 : 1, t }); } cells.name = n; doc.tables.push(cells); }
+  return doc;
+}
+/* 글자와 위치만 있는 문서(PDF·사진)를 줄과 칸으로 되돌리기. 낱말 = { t, x0, x1, y0, y1 } */
+const isName = t => /^(학생)?(이름|성명)([(（].*)?$|^학생명$/.test(t), isNum = t => /^(출석)?번호$|^번$/.test(t) ? 0 : /^(순번?|연번|no\.?)$/i.test(t) ? 1 : 9;
+function geoDoc(pages) {
+  const doc = { tables: [], lines: [], geo: true }; let H = null;
+  for (const W of pages) {
+    const L = W.filter(w => /[가-힣a-zA-Z0-9□]/.test(w.t)), hs = L.map(w => w.y1 - w.y0).sort((a, b) => a - b), h = hs[hs.length >> 1] || 10, rows = [], mid = w => (w.y0 + w.y1) / 2;
+    for (const w of L.sort((a, b) => mid(a) - mid(b))) { const r = rows[rows.length - 1]; if (r && mid(w) - r.y < h * .6) { r.w.push(w); r.y = r.w.reduce((s, x) => s + mid(x), 0) / r.w.length; } else rows.push({ y: mid(w), w: [w] }); }
+    const cells = []; let on = !!H, nr = 0;
+    for (const r of rows) {
+      const T = []; r.w.sort((a, b) => a.x0 - b.x0).forEach(w => { const p = T[T.length - 1], g = p && w.x0 - p.x1, two = p && /^(성명|이름|번호|성별|비고|학년|순번|연번)$/.test(p.t + w.t); if (p && (g < h * .3 || two && g < h * 4)) { p.t += w.t; p.x1 = Math.max(p.x1, w.x1); } else T.push({ t: w.t, x0: w.x0, x1: w.x1 }); });
+      const flat = T.map(t => t.t.replace(/\s/g, ''));
+      if (flat.some(isName)) { H = T; on = true; nr++; T.forEach((t, c) => cells.push({ r: nr, c, rs: 1, cs: 1, t: flat[c] })); }
+      else if (on) { const row = {}; for (const t of T) { const m = (t.x0 + t.x1) / 2; let c = 0, best = 1e9; H.forEach((k, i) => { const d = Math.abs((k.x0 + k.x1) / 2 - m); if (d < best) { best = d; c = i; } }); row[c] = (row[c] ? row[c] + ' ' : '') + t.t; } nr++; for (const c in row) cells.push({ r: nr, c: +c, rs: 1, cs: 1, t: row[c] }); }
+      let s = ''; T.forEach((t, i) => s += (i ? (t.x0 - T[i - 1].x1 > h ? '\t' : ' ') : '') + t.t); doc.lines.push(s);
+    }
+    if (H && cells.length && !cells.some(c => isName(c.t))) H.forEach((t, c) => cells.push({ r: 0, c, rs: 1, cs: 1, t: t.t.replace(/\s/g, '') }));
+    /* 세로로 합친 "반" 칸은 글자가 가운데 줄에만 있으므로, 번호가 다시 시작하는 곳에서 나눕니다 */
+    const cc = (cells.find(c => c.t === '반') || {}).c, nc = (cells.find(c => isNum(c.t) === 0) || {}).c;
+    if (cc != null && nc != null) { const B = cells.filter(c => c.c === cc && /^\d+(반)?$/.test(c.t.trim())), N = cells.filter(c => c.c === nc && cleanNum(c.t)); if (B.length && B.length < N.length * .7) { let seg = [], prev = 0; const end = () => { const v = seg.length && B.find(c => c.r >= seg[0].r && c.r <= seg[seg.length - 1].r); if (v) for (const n of seg) if (!B.some(c => c.r === n.r)) cells.push({ r: n.r, c: cc, rs: 1, cs: 1, t: v.t }); }; for (const n of N) { const k = cleanNum(n.t); if (k <= prev) { end(); seg = []; } seg.push(n); prev = k; } end(); } }
+    if (cells.length) doc.tables.push(cells);
+  }
+  return doc;
+}
+/* 사진 읽기: 그림자를 없애고 표의 선을 지운 뒤 글자를 읽습니다 */
+function inkOnly(src) {
+  const sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height, k = Math.min(3, 2600 / Math.max(sw, sh)), w = Math.round(sw * k), h = Math.round(sh * k), c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d', { willReadFrequently: true }), rad = Math.round(Math.max(w, h) / 60); g.imageSmoothingQuality = 'high'; let im, d, G, B;
+  const scan = turn => {
+    g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.translate(w / 2, h / 2); g.rotate(-turn); g.drawImage(src, -w / 2, -h / 2, w, h); g.setTransform(1, 0, 0, 1, 0, 0);
+    im = g.getImageData(0, 0, w, h); d = im.data; G = new Uint8Array(w * h); B = new Uint8Array(w * h); const S = new Float64Array((w + 1) * (h + 1));
+    for (let y = 0, i = 0; y < h; y++) { let s = 0; for (let x = 0; x < w; x++, i++) { G[i] = d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11; s += G[i]; S[(y + 1) * (w + 1) + x + 1] = S[y * (w + 1) + x + 1] + s; } }
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) { const x0 = Math.max(0, x - rad), x1 = Math.min(w, x + rad + 1), y0 = Math.max(0, y - rad), y1 = Math.min(h, y + rad + 1), m = (S[y1 * (w + 1) + x1] - S[y0 * (w + 1) + x1] - S[y1 * (w + 1) + x0] + S[y0 * (w + 1) + x0]) / (x1 - x0) / (y1 - y0); B[i] = G[i] < m - 22 ? 1 : 0; }
+  };
+  scan(0);
+  /* 기울기 찾기: 글줄이 가장 또렷하게 모이는 각도 */
+  const pts = []; for (let y = 0; y < h; y += 2) for (let x = y % 4 / 2; x < w; x += 3) if (B[y * w + x]) pts.push(x - w / 2, y); const jump = Math.max(1, Math.floor(pts.length / 80000)) * 2;
+  const score = a => { const t = Math.tan(a), n = new Uint32Array(h), o = h / 2; for (let i = 0; i < pts.length; i += jump) { const q = (pts[i + 1] - pts[i] * t + o) >> 2; if (q >= 0 && q < h) n[q]++; } let s = 0; for (let i = 1; i < n.length; i++) s += (n[i] - n[i - 1]) ** 2; return s; };
+  let turn = 0, top = score(0) * 1.03; for (const [from, to, st] of [[-10, 10, .25], [-.2, .2, .05]]) { const mid = turn; for (let a = from; a <= to; a += st) { const t = mid + a * Math.PI / 180, v = score(t); if (v > top) { top = v; turn = t; } } }
+  if (Math.abs(turn) > .001) scan(turn);
+  const kill = new Uint8Array(w * h), run = (n, m, step, sub, min) => { for (let a = 0; a < n; a++) { let s = -1; for (let b = 0; b <= m; b++) { const on = b < m && B[a * sub + b * step]; if (on && s < 0) s = b; if (!on && s >= 0) { if (b - s >= min) for (let q = s; q < b; q++) kill[a * sub + q * step] = 1; s = -1; } } } }, min = Math.round(Math.max(w, h) / 26);
+  run(h, w, 1, w, min); run(w, h, w, 1, min);
+  /* 선을 지우고 남은 자잘한 얼룩 지우기 */
+  const seen = new Uint8Array(w * h), boxes = []; for (let i = 0; i < w * h; i++) if (B[i] && !kill[i] && !seen[i]) { const q = [i]; seen[i] = 1; let x0 = w, x1 = 0, y0 = h, y1 = 0; for (let a = 0; a < q.length; a++) { const j = q[a], x = j % w, y = (j - x) / w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) { const n = yy * w + xx; if (B[n] && !kill[n] && !seen[n]) { seen[n] = 1; q.push(n); } } } if (q.length < 24 || Math.min(x1 - x0, y1 - y0) < 3 || q.length < (x1 - x0 + 1) * (y1 - y0 + 1) * .16) for (const j of q) kill[j] = 1; else boxes.push({ x0, x1, y0, y1, n: q.length }); }
+  for (let i = 0; i < w * h; i++) { const v = B[i] && !kill[i] ? Math.min(G[i], 90) : 255; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255; }
+  g.putImageData(im, 0, 0);
+  /* 가까운 획끼리 묶어 칸 하나하나를 찾습니다 */
+  const hs = boxes.map(b => b.y1 - b.y0).filter(v => v > 9).sort((a, b) => a - b), H = hs[Math.floor(hs.length * .75)] || 30, K = boxes.filter(b => b.y1 - b.y0 < H * 3 && b.x1 - b.x0 < H * 5 && b.x0 > 2 && b.y0 > 2 && b.x1 < w - 3 && b.y1 < h - 3).sort((a, b) => a.x0 - b.x0), up = K.map((_, i) => i), root = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; }, wide = Math.max(0, ...K.map(b => b.x1 - b.x0));
+  for (let i = 0; i < K.length; i++) for (let j = i + 1; j < K.length && K[j].x0 < K[i].x0 + wide + H; j++) if (K[j].x0 - K[i].x1 < H * .85 && Math.max(K[i].y0, K[j].y0) - Math.min(K[i].y1, K[j].y1) < H * .12) up[root(j)] = root(i);
+  const M = {}; K.forEach((b, i) => { const m = M[root(i)] = M[root(i)] || { ...b, n: 0 }; m.x0 = Math.min(m.x0, b.x0); m.x1 = Math.max(m.x1, b.x1); m.y0 = Math.min(m.y0, b.y0); m.y1 = Math.max(m.y1, b.y1); m.n += b.n; });
+  return { c, H, cells: Object.values(M).filter(m => m.y1 - m.y0 > H * .5 && m.y1 - m.y0 < H * 4 && m.n > H * 2) };
+}
+async function readPics(list, say) {
+  const T = await loadOcr(); say('글자를 읽을 준비를 하고 있어요. 처음에는 조금 오래 걸려요…'); let w; try { w = await T.createWorker('kor', 1, { workerPath: CDN + 'tesseract.js@5.1.1/dist/worker.min.js', corePath: CDN + 'tesseract.js-core@5.1.1', langPath: CDN + '@tesseract.js-data/kor@1.0.0/4.0.0_best_int' }); } catch (e) { throw new Error('글자를 읽는 도구를 내려받지 못했어요. 인터넷 연결을 확인하고 다시 해 주세요.'); }
+  try {
+    const P = [];
+    for (let i = 0; i < list.length; i++) {
+      say('사진에서 글자를 찾고 있어요…'); await new Promise(r => setTimeout(r, 30)); const { c, H, cells } = inkOnly(list[i]), W = []; if (cells.length > 900) throw new Error('사진에 글자가 너무 많아요. 명렬표만 나오게 잘라서 넣어 주세요.');
+      const q = 44 / H, gap = 40, paint = L => { const o = document.createElement('canvas'); o.width = Math.max(160, ...L.map(m => (m.x1 - m.x0 + 1) * q)) + gap * 2; o.height = L.reduce((n, m) => n + (m.y1 - m.y0 + 1) * q + gap, gap); const g = o.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, o.width, o.height); g.imageSmoothingQuality = 'high'; let y = gap; for (const m of L) { const mw = m.x1 - m.x0 + 1, mh = m.y1 - m.y0 + 1; m.top = y; g.drawImage(c, m.x0, m.y0, mw, mh, gap, y, mw * q, mh * q); y += mh * q; m.end = y; y += gap; } return o; }, out = { text: true, blocks: true, hocr: false, tsv: false };
+      /* 칸들을 한 줄에 하나씩 다시 늘어놓아 한꺼번에 읽고, 빠진 칸만 따로 읽습니다 */
+      cells.sort((a, b) => (a.x1 - a.x0) - (b.x1 - b.x0)); const part = 24; await w.setParameters({ tessedit_pageseg_mode: '6' });
+      for (let k = 0; k < cells.length; k += part) { const L = cells.slice(k, k + part), r = await w.recognize(paint(L), {}, out); for (const m of L) m.t = r.data.lines.filter(l => { const y = (l.bbox.y0 + l.bbox.y1) / 2; return y > m.top - gap / 3 && y < m.end + gap / 3; }).map(l => l.text.trim()).join(' '); say('글자를 읽고 있어요… ' + (list.length > 1 ? (i + 1) + '/' + list.length + '쪽 ' : '') + Math.round(Math.min(1, (k + part) / cells.length) * 90) + '%'); }
+      await w.setParameters({ tessedit_pageseg_mode: '7' }); const has = m => /[가-힣a-zA-Z0-9]/.test(m.t || ''); let n = 0;
+      for (const m of cells) { if (!has(m) && n++ < 60) m.t = (await w.recognize(paint([m]), {}, out)).data.text.trim(); W.push({ ...m, t: has(m) ? m.t.replace(/\s+/g, ' ') : '□' }); }
+      P.push(W);
+    }
+    const doc = geoDoc(P); doc.ocr = true; doc.pics = list; return doc;
+  } finally { w.terminate(); }
+}
+async function readPdf(b, say) {
+  const X = await loadPdf(); let pdf; try { pdf = await X.getDocument({ data: b, cMapUrl: CDN + 'pdfjs-dist@4.10.38/cmaps/', cMapPacked: true, standardFontDataUrl: CDN + 'pdfjs-dist@4.10.38/standard_fonts/' }).promise; } catch (e) { throw new Error(e.name === 'PasswordException' ? '암호가 걸린 PDF예요. 암호를 푼 파일을 넣어 주세요.' : 'PDF를 읽지 못했어요. 파일이 온전한지 확인해 주세요.'); }
+  try {
+    const P = [], n = Math.min(pdf.numPages, 30); let count = 0; for (let i = 1; i <= n; i++) { const pg = await pdf.getPage(i), vp = pg.getViewport({ scale: 1 }), t = await pg.getTextContent(); P.push(t.items.filter(x => x.str && x.str.trim()).flatMap(x => { const m = X.Util.transform(vp.transform, x.transform), hh = Math.hypot(m[2], m[3]) || 10, words = [...x.str.matchAll(/\S+/g)], cw = x.width / x.str.length; count += (x.str.match(/[가-힣]/g) || []).length; return words.map(q => ({ t: q[0], x0: m[4] + q.index * cw, x1: m[4] + (q.index + q[0].length) * cw, y0: m[5] - hh, y1: m[5] })); })); }
+    if (count > 5) return geoDoc(P);
+    const pics = []; for (let i = 1; i <= Math.min(n, 6); i++) { const pg = await pdf.getPage(i), v1 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: 2200 / Math.max(v1.width, v1.height) }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height; await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise; pics.push(c); }
+    return await readPics(pics, say);
+  } finally { pdf.destroy(); }
+}
+/* 표에서 번호와 이름 찾기 */
+const NOTNAME = /^(이름|성명|학생|남자?|여자?|남학생|여학생|성별|번호|비고|합계|총계|소계|계|담임|교사|선생님|학년|반|없음|결번|공란|빈칸|전입|전출|자퇴|면제|유예)$/;
+const cleanName = s => { s = s.replace(/[(（\[].*?[)）\]]/g, ' ').replace(/[^가-힣a-zA-Z ]/g, ' ').trim(); s = /[가-힣]/.test(s) ? s.replace(/[^가-힣]/g, '') : s.replace(/ +/g, ' '); return s.length > 1 && s.length <= 10 && !NOTNAME.test(s) ? s : ''; };
+const cleanNum = s => { const m = s.trim().match(/^0?(\d{1,2})\s*[번.]?$/); return m && +m[1] ? +m[1] : 0; };
+const className = s => { const m = s.replace(/\s/g, '').match(/^(?:(\d)(?:학년|-))?(\d{1,2})반?$/); return m && (m[1] || /반$/.test(s.trim())) ? +m[2] + '반' : ''; };
+function findRoster(doc) {
+  let L = [], guess = false; const flat = s => s.replace(/\s/g, '');
+  doc.tables.forEach((cells, ti) => {
+    const G = [], at = (r, c) => (G[r] || [])[c], rows = Math.max(0, ...cells.map(x => x.r + x.rs)), cols = Math.max(0, ...cells.map(x => x.c + x.cs)); if (rows > 3000 || cols > 300) return;
+    for (const x of cells) for (let r = x.r; r < x.r + x.rs; r++) for (let c = x.c; c < x.c + x.cs; c++) (G[r] = G[r] || [])[c] = x;
+    const txt = (r, c) => { const x = at(r, c); return x ? x.t : ''; }, heads = [];
+    for (const x of cells) if (isName(flat(x.t))) heads.push({ r: x.r + x.rs - 1, c: x.c, x });
+    const named = heads.length; for (const x of cells) if (!named && className(x.t) && cells.some(y => y.r === x.r && y !== x && className(y.t) && className(y.t) !== className(x.t)) && cleanName(txt(x.r + x.rs, x.c))) heads.push({ r: x.r + x.rs - 1, c: x.c, x, cls: className(x.t), wide: true });
+    if (heads.length > 1 && heads.every(h => !h.wide)) { const m = heads.filter(h => h.cls); if (m.length) heads.length = 0, heads.push(...m); }
+    for (const h of heads) {
+      let nc = -1, rank = 9, cc = -1, stop = false;
+      for (let c = h.c - 1; c >= 0 && !stop; c--) { for (let r = h.r; r >= Math.max(0, h.x.r); r--) { const t = flat(txt(r, c)); if (heads.some(o => o !== h && !h.wide && at(r, c) === o.x)) { stop = true; break; } const k = isNum(t); if (k < rank) { rank = k; nc = c; } if (t === '반' && cc < 0) cc = c; } }
+      if (nc < 0) for (let c = h.c - 1; c >= 0; c--) { let k = 0; for (let r = h.r + 1; r < rows; r++) if (cleanNum(txt(r, c)) && cleanName(txt(r, h.c))) k++; if (k > 1 && c !== cc && !heads.some(o => o !== h && o.c === c)) { nc = c; break; } }
+      let cls = h.cls || ''; for (let r = h.x.r - 1; r >= 0 && !cls; r--) cls = className(txt(r, h.c)); if (!cls) cls = className(cells.name || ''); const H = [];
+      const end = Math.min(rows, ...heads.filter(o => o.c === h.c && o.r > h.r).map(o => o.x.r)); let seq = 0, last = null;
+      for (let r = h.r + 1; r < end; r++) {
+        const x = at(r, h.c); if (!x || x === last) continue; last = x; const name = cleanName(x.t); if (!name && !(doc.ocr && x.t.trim())) continue; seq++;
+        let num = nc >= 0 ? cleanNum(txt(r, nc)) : 0; if (!num) { const m = x.t.trim().match(/^(\d{1,2})[\s.번)]/); num = m ? +m[1] : 0; } if (!num && nc < 0) { num = seq; guess = true; }
+        const row = (G[r] || []).filter((y, c) => c > h.c && !heads.some(o => o.c > h.c && o.c <= c)).map(y => y.t).join(' '), m = cc >= 0 && txt(r, cc).match(/\d+/);
+        H.push({ r, num, name, cls: m ? +m[0] + '반' : cls, t: ti, out: /전출|자퇴|제적|면제|유예/.test(row) });
+      }
+      /* 사진에서 번호를 잘못 읽었으면 앞뒤 줄로 바로잡습니다 */
+      if (doc.ocr && nc >= 0 && H.length > 3) { const n = {}; H.forEach((s, k) => { if (s.num) n[s.num - k] = (n[s.num - k] || 0) + 1; }); const o = Object.keys(n).sort((a, b) => n[b] - n[a])[0]; if (n[o] >= H.length * .6) H.forEach((s, k) => { if (s.num !== k + +o && k + +o > 0) { s.num = k + +o; s.est = true; } }); }
+      L.push(...H);
+    }
+  });
+  /* 제목 줄이 없는 표: 번호 칸 바로 옆에 이름이 있는 곳 */
+  if (!L.length) doc.tables.forEach((cells, ti) => { for (const x of cells) { const num = cleanNum(x.t), y = num && cells.find(y => y.r === x.r && y.c === x.c + x.cs), name = y && /^[가-힣\s]+$/.test(y.t.trim()) && cleanName(y.t); if (name && name.length < 6) L.push({ num, name, cls: '', t: ti }); } });
+  /* 표가 아니거나 한 칸에 "1 강하늘"처럼 함께 쓴 경우 */
+  if (!L.length) { const S = doc.lines.map(t => [t, 0]); doc.tables.forEach((c, i) => c.forEach(x => x.t.split('\n').forEach(t => S.push([t, i + 1])))); for (const [t, i] of S) for (const m of t.matchAll(/(?<![\d가-힣.-])0?(\d{1,2})\s*(?:번|[.)])?\s*([가-힣]{2,5}|[가-힣](?: [가-힣]){1,4})(?![가-힣])/g)) { const name = cleanName(m[2]); if (name && +m[1] && !/^(학년|월|일|반|교시|학기)/.test(name)) L.push({ num: +m[1], name, cls: '', t: i }); } }
+  /* 쪽이 나뉘어 반 이름이 한쪽에만 남은 경우: 번호가 이어지면 같은 반 */
+  if (doc.geo && L.some(s => s.cls)) { for (let i = 1; i < L.length; i++) if (!L[i].cls && L[i].num > L[i - 1].num) L[i].cls = L[i - 1].cls; for (let i = L.length - 2; i >= 0; i--) if (!L[i].cls && L[i].num < L[i + 1].num) L[i].cls = L[i + 1].cls; }
+  const dup = A => new Set(A.map(s => s.num)).size < A.length;
+  if (!L.some(s => s.cls) && dup(L.filter(s => s.num)) && new Set(L.map(s => s.t)).size > 1) { const T = [...new Set(L.map(s => s.t))]; L.forEach(s => s.cls = (doc.tables[s.t] || doc.tables[s.t - 1] || {}).name || T.indexOf(s.t) + 1 + '번째 표'); }
+  L.sort((a, b) => (a.num || 100) - (b.num || 100));
+  return { list: L, guess, pics: doc.pics };
+}
+async function readRoster(file, say = () => { }) {
+  if (typeof DecompressionStream === 'undefined') throw new Error('이 브라우저에서는 파일을 읽을 수 없어요. 크롬이나 엣지를 최신으로 바꿔 주세요.');
+  if (file.size > 3e7) throw new Error('파일이 너무 커요. 명렬표만 있는 파일을 넣어 주세요.');
+  const b = new Uint8Array(await file.arrayBuffer()), is = (...x) => x.every((n, i) => b[i] === n), ext = (file.name.match(/\.([^.]+)$/) || [, ''])[1].toLowerCase(); let doc;
+  if (is(0xD0, 0xCF, 0x11, 0xE0)) { const f = openCfb(b); if (f.FileHeader) doc = await readHwp(f); else if (f.Workbook || f.Book) doc = await readSheet(b); else throw new Error(f.EncryptedPackage ? '암호가 걸린 파일이에요. 암호를 풀고 저장한 뒤 다시 넣어 주세요.' : f.WordDocument ? '옛날 워드 파일(doc)이에요. 워드에서 docx로 저장한 뒤 넣어 주세요.' : '읽을 수 없는 파일이에요.'); }
+  else if (is(0x50, 0x4B)) { const f = openZip(b); doc = f['word/document.xml'] ? await readDocx(f) : f['xl/workbook.xml'] || f['xl/workbook.bin'] || f['content.xml'] ? await readSheet(b) : await readHwpx(f); }
+  else if (is(0x25, 0x50, 0x44, 0x46)) doc = await readPdf(b, say);
+  else if (is(0x48, 0x57, 0x50, 0x20)) throw new Error('아주 오래된 한글 문서예요. 한글에서 열어 새로 저장한 뒤 넣어 주세요.');
+  else if (/^(csv|tsv|txt|xls|html?)$/.test(ext)) { let t; try { t = new TextDecoder(is(0xFF, 0xFE) ? 'utf-16le' : 'utf-8', { fatal: true }).decode(b); } catch (e) { t = new TextDecoder('euc-kr').decode(b); } doc = ext === 'txt' ? { tables: [], lines: t.split(/\r?\n/) } : await readSheet(null, t); }
+  else { let pic; try { pic = await createImageBitmap(file); } catch (e) { throw new Error(/^hei[cf]$/.test(ext) ? '아이폰 사진(HEIC)은 읽을 수 없어요. 화면을 캡처하거나 JPG로 바꿔 넣어 주세요.' : '읽을 수 없는 파일이에요. 한글, 엑셀, PDF, 워드, 사진 파일을 넣어 주세요.'); } doc = await readPics([pic], say); }
+  const R = findRoster(doc); if (!R.list.some(s => s.name)) throw new Error('번호와 이름을 찾지 못했어요. ' + (doc.ocr ? '더 밝고 반듯하게 찍은 사진이나 원본 파일을 넣어 주세요.' : '명렬표가 맞는지 확인하거나, [학생 추가]에 복사해 붙여 주세요.')); return R;
+}
+/* 읽은 내용을 확인하고 고친 다음 등록 */
+let rosterBusy = false;
+async function rosterOpen(file) {
+  if (rosterBusy || !file) return; rosterBusy = true; const z = $('#drop'), tip = z.querySelector('.hint'), old = tip.textContent; z.classList.add('wait'); tip.textContent = '파일을 읽고 있어요…';
+  try {
+    let R; try { R = await readRoster(file, t => tip.textContent = t); } catch (e) { const m = /[가-힣]/.test(e.message) ? e.message : '파일을 읽지 못했어요. 원래 프로그램에서 다시 저장한 뒤 넣어 주세요.'; await ask('명렬표를 읽지 못했어요', '<p>' + esc(m) + '</p>', '확인', ''); return; }
+    const C_ = [...new Set(R.list.map(s => s.cls))], mine = (me.data.className.match(/(\d+)\s*반/) || [])[1], has = me.data.students;
+    const p = ask('명렬표 내용이 맞나요?', '<p class="hint">' + esc(file.name) + '</p>' + (R.pics ? '<p class="bad">사진에서 읽은 글자는 틀릴 수 있어요. 원본과 꼭 견주어 주세요.</p><div id="rPics"></div>' : '') + '<div>' + (C_.length > 1 ? '<label style="margin-top:10px">등록할 반<select id="rCls">' + C_.map(c => '<option value="' + esc(c) + '"' + (mine && c === mine + '반' ? ' selected' : '') + '>' + esc(c || '반 표시 없음') + '</option>').join('') + '</select></label>' : '') + '<p id="rInfo" style="margin:10px 0"></p><table class="keys" id="rTable"><thead><tr><th>등록</th><th>번호</th><th>이름</th></tr></thead><tbody></tbody></table></div>', '등록', '그만두기', async () => {
+      const L = picked(), nums = new Set(), ids = new Set(has.map(s => s.id)); if (!L.length) throw new Error('등록할 학생을 한 명 이상 골라 주세요.');
+      for (const s of L) { if (!(s.num >= 1 && s.num <= 99 && s.num % 1 === 0)) throw new Error((s.name || '이름 없는 학생') + ': 번호를 써 주세요.'); if (!s.name) throw new Error(s.num + '번: 이름을 써 주세요.'); if (nums.has(s.num)) throw new Error(s.num + '번이 두 명이에요. 번호를 고치거나 한 명의 체크를 풀어 주세요.'); const o = has.find(x => x.num === s.num); if (o) throw new Error(s.num + '번은 이미 ' + o.name + ' 학생이 쓰고 있어요.'); nums.add(s.num); }
+      const list = L.map(s => { let id = 's' + String(s.num).padStart(2, '0'); while (ids.has(id)) id += 'a'; ids.add(id); return { num: s.num, name: s.name, id, pw: newPw(), avatar: randomAvatar() }; });
+      await call('addStudents', { list }); return list;
+    });
+    if (R.pics) { $('#dlg').classList.add('withpic'); for (const c of R.pics) { const o = document.createElement('canvas'), k = Math.min(1, 1400 / Math.max(c.width, c.height)); o.width = c.width * k; o.height = c.height * k; o.getContext('2d').drawImage(c, 0, 0, o.width, o.height); $('#rPics').append(o); } }
+    const f = $('#dlgForm'), tb = f.querySelector('#rTable tbody'), go = f.querySelector('.go');
+    const picked = () => [...tb.rows].filter(r => r.querySelector('[data-k=on]').checked).map(r => ({ num: +r.querySelector('[data-k=num]').value, name: r.querySelector('[data-k=name]').value.trim() }));
+    const info = () => {
+      const L = picked(), A = L.map(s => s.num).filter(Boolean), miss = [], same = A.filter((n, i) => A.indexOf(n) !== i); for (let i = 1; i < Math.max(0, ...A); i++) if (!A.includes(i) && !has.some(s => s.num === i)) miss.push(i);
+      f.querySelector('#rInfo').innerHTML = '<b>' + L.length + '명</b>을 등록합니다. 틀린 곳은 바로 고칠 수 있어요.' + (R.guess ? '<br><span class="bad">번호가 없어 위에서부터 차례로 매겼어요. 확인해 주세요.</span>' : '') + (same.length ? '<br><span class="bad">번호가 겹쳐요: ' + [...new Set(same)].join(', ') + '번</span>' : '') + (miss.length ? '<br><span class="bad">빠진 번호: ' + (miss.length > 12 ? miss.slice(0, 12).join(', ') + '번 등 ' + miss.length + '개' : miss.join(', ') + '번') + '</span>' : ''); go.textContent = L.length + '명 등록';
+    };
+    const fill = () => {
+      const c = f.querySelector('#rCls'), v = c ? c.value : C_[0];
+      tb.innerHTML = R.list.filter(s => s.cls === v).map(s => { const o = has.find(x => x.num === s.num), why = o ? (o.name === s.name ? '이미 등록된 학생' : '이미 있는 번호: ' + o.name) : s.out ? '전출 등으로 표시됨' : !s.name ? '이름을 못 읽음' : s.est ? '번호를 앞뒤로 짐작함' : !s.num ? '번호를 못 읽음' : ''; return '<tr><td><input type="checkbox" data-k="on" aria-label="' + esc(s.name) + ' 등록"' + (o || s.out ? '' : ' checked') + '></td><td><input type="number" min="1" max="99" data-k="num" aria-label="번호" value="' + (s.num || '') + '"></td><td><input data-k="name" maxlength="10" autocomplete="off" aria-label="이름" value="' + esc(s.name) + '">' + (why ? '<span class="bad">' + esc(why) + '</span>' : '') + '</td></tr>'; }).join(''); info();
+    };
+    const again = e => { if (e.target.id === 'rCls') fill(); else if (e.target.dataset.k) info(); }, noEnter = e => { if (e.key === 'Enter' && e.target.matches('input')) e.preventDefault(); };
+    f.addEventListener('input', again); f.addEventListener('keydown', noEnter); fill(); $('#dlg').scrollTop = 0;
+    const v = await p; f.removeEventListener('input', again); f.removeEventListener('keydown', noEnter); if (!v) return;
+    await adminReload(); toast(v.result.length + '명을 등록했어요.'); await showKeys(v.result);
+  } finally { rosterBusy = false; z.classList.remove('wait'); tip.textContent = old; $('#dlg').classList.remove('withpic'); }
+}
+$('#hwpFile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; rosterOpen(f); });
+/* 화면 어디에 놓아도 파일이 브라우저에서 열려 버리지 않게 막습니다 */
+const dropOk = () => screen === 'admin' && !$('#students').hidden && !$('#dlg').open, hasFile = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+addEventListener('dragover', e => { if (!hasFile(e)) return; e.preventDefault(); const ok = dropOk(); e.dataTransfer.dropEffect = ok ? 'copy' : 'none'; $('#drop').classList.toggle('on', ok); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('#drop').classList.remove('on'); });
+addEventListener('drop', e => { if (!hasFile(e)) return; e.preventDefault(); $('#drop').classList.remove('on'); if (!dropOk()) return; if (e.dataTransfer.files.length > 1) return toast('파일은 한 개씩 넣어 주세요.'); rosterOpen(e.dataTransfer.files[0]); });
+
 /* ===== 18. 발표뽑기 ===== */
 /* 어느 학생의 시점으로 볼지 고르기 */
 function eyeList() { const L = joined(), v = L.some(s => s.uid === eye.uid) ? eye.uid : ''; eye.uid = v; $('#eyeSel').innerHTML = '<option value="">전체 보기</option>' + L.map(s => '<option value="' + esc(s.uid) + '">' + esc(s.num + '번 ' + s.name) + ' 시점</option>').join(''); $('#eyeSel').value = v; eyeBtn(); }
@@ -2018,7 +2270,7 @@ const acts = {
   photoDel() { ed.past.push(JSON.stringify([ed.av, ed.face])); ed.face = ''; edSet({ faceType: 'draw' }, true); drawTab(); },
   less() { dr.num = Math.max(1, dr.num - 1); leftText(); }, more() { dr.num = Math.min(6, dr.num + 1); leftText(); },
   draw, resetRound: () => resetRound(), resetNow: () => resetRound(true), gOpen, gAuto, gStart, gAgain, gQuit, gJoin, gLeave, pAgain, skip() { world.speed = 6; }, again() { endPick(true); }, eyeHow() { eye.how = eye.how === 'eye' ? 'back' : 'eye'; eyeBtn(); }, cancelPick() { endPick(false); }, pickAll() { dr.rank.slice(1).forEach(s => s.picks++); dr.won = dr.rank; dr.all = true; endPick(true); }, copyRank() { const t = dr.rank.map((s, i) => (i + 1) + '\t' + s.num + '번 ' + s.name).join('\n'); navigator.clipboard.writeText(t).then(() => toast('순서를 복사했어요.'), () => toast('복사가 막혀 있어요. 순위를 끌어서 복사해 주세요.')); },
-  adminReload: () => adminReload().then(() => toast('새로 불러왔어요.')), bulk, delMany, pwMany,
+  adminReload: () => adminReload().then(() => toast('새로 불러왔어요.')), bulk, delMany, pwMany, hwp() { $('#hwpFile').click(); },
   async resetPicks() { await dr.rec; if (await ask('뽑힌 횟수를 모두 0으로 할까요?', '<p>모든 학생이 다시 뽑힐 수 있게 됩니다. 시트의 뽑기 기록은 남습니다.</p>', '0으로', '그만두기', () => call('resetPicks'))) { me.data.students.forEach(s => s.picks = 0); fillAdmin(); } },
   async adminPw() { const v = await ask('관리자 비밀번호 바꾸기', '<label>지금 비밀번호<input id="o" type="password" required></label><label style="margin-top:10px">새 비밀번호<input id="n" type="password" placeholder="8글자 이상" required></label>', '바꾸기', '그만두기', v => call('changeAdminPw', { old: v.o, pw: v.n })); if (v) { setToken(v.result.token); toast('관리자 비밀번호를 바꿨어요.'); } },
   copyKeys() { const t = [...document.querySelectorAll('.keys tr')].map(r => [...r.children].map(c => c.textContent).join('\t')).join('\n'); navigator.clipboard.writeText(t).then(() => toast('복사했어요.'), () => toast('복사가 막혀 있어요. 표를 끌어서 복사해 주세요.')); }
